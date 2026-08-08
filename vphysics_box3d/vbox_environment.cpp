@@ -52,6 +52,9 @@ namespace
             return;
 
         shapeDef.baseMaterial.friction = Max(pSurface->physics.friction, 0.0f);
+        // Store Source material index so the friction callback can read the current (sv_friction-scaled)
+        // surfacedata value dynamically at contact time rather than the stale value baked at creation.
+        shapeDef.baseMaterial.userMaterialId = (uint64_t)(uint32_t)materialIndex;
         // Raw surfaceprop elasticity (can be far above 1, e.g. Metal_bouncy = 1000); the combined
         // product is clamped in Box3DRestitutionCombine, matching IVP's get_elasticity.
         shapeDef.baseMaterial.restitution = pSurface->physics.elasticity;
@@ -61,9 +64,17 @@ namespace
 
     // IVP combines both surfaces' coefficients as a product; Box3D defaults to
     // max(restitution) and sqrt(friction), which makes props far too bouncy and slightly too grippy.
-    float Box3DFrictionCombine(float a, uint64_t, float b, uint64_t)
+    // Read friction from the CURRENT surfacedata (which sv_friction scales in SvFrictionChanged) rather
+    // than from the values baked into shapes at creation. This is called from a Box3D worker thread, but
+    // surfacedata_t::physics.friction is only mutated by SvFrictionChanged on the main thread, outside the
+    // physics step, so the read is safe.
+    float Box3DFrictionCombine(float frictionA, uint64_t materialIdA, float frictionB, uint64_t materialIdB)
     {
-        return a * b;
+        const surfacedata_t* pA = Box3DPhysicsSurfaceProps::GetInstance().GetSurfaceData((int)(uint32_t)materialIdA);
+        const surfacedata_t* pB = Box3DPhysicsSurfaceProps::GetInstance().GetSurfaceData((int)(uint32_t)materialIdB);
+        const float fA = pA ? Max(pA->physics.friction, 0.0f) : frictionA;
+        const float fB = pB ? Max(pB->physics.friction, 0.0f) : frictionB;
+        return fA * fB;
     }
     float Box3DRestitutionCombine(float a, uint64_t, float b, uint64_t)
     {

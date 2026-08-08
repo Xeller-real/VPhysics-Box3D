@@ -520,9 +520,13 @@ void Box3DPhysicsObject::SetMaterialIndex(int materialIndex)
 
     const float flFriction = Max(pSurface->physics.friction, 0.0f);
     const float flRestitution = pSurface->physics.elasticity;
+    const uint64_t uMaterialId = (uint64_t)(uint32_t)materialIndex;
     ForEachShape(m_BodyId, [&](b3ShapeId shape) {
-        b3Shape_SetFriction(shape, flFriction);
-        b3Shape_SetRestitution(shape, flRestitution);
+        b3SurfaceMaterial mat = b3Shape_GetSurfaceMaterial(shape);
+        mat.friction = flFriction;
+        mat.restitution = flRestitution;
+        mat.userMaterialId = uMaterialId;
+        b3Shape_SetSurfaceMaterial(shape, mat);
     });
 
     if (m_pShadowController)
