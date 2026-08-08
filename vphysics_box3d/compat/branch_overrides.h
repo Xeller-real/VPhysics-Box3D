@@ -51,7 +51,8 @@
 #endif
 
 // The public source-sdk-2013 tier1 defines strlen_t; the mini-sdk and GMod's tier1 do not.
-#if !defined(GAME_VITAMIN) && (!defined(VBOX_FULL_SDK) || defined(GAME_GMOD_64X))
+// Full SDK (non-stripped) platform.h already defines strlen_t as typedef uint32; skip in that case.
+#if !defined(GAME_VITAMIN) && (!defined(VBOX_FULL_SDK) || defined(GAME_GMOD_64X)) && !defined(STRLEN_T_DEFINED)
 using strlen_t = int;
 #endif
 

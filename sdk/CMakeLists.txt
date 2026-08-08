@@ -1,4 +1,9 @@
-set(_sdk_src "${CMAKE_CURRENT_SOURCE_DIR}/mini-source-sdk/${VOX_SDK}/src")
+if(VOX_SDK_ROOT)
+    set(_sdk_src "${VOX_SDK_ROOT}")
+else()
+    set(_sdk_src "${CMAKE_CURRENT_SOURCE_DIR}/mini-source-sdk/${VOX_SDK}/src")
+endif()
+
 
 if(WIN32)
     if(VOX_ARCH STREQUAL x64)

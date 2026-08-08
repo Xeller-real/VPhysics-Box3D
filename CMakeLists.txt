@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.25)
 project(VPhysicsBox3D LANGUAGES C CXX)
 
 set(VOX_SDK "" CACHE STRING "mini-source-sdk variant: gmod, sdk2013-mp, sdk2013-sp, asw")
-set_property(CACHE VOX_SDK PROPERTY STRINGS gmod sdk2013-mp sdk2013-sp asw)
+set_property(CACHE VOX_SDK PROPERTY STRINGS gmod sdk2013-mp sdk2013-mp-x64 sdk2013-sp asw)
+
+# Optional: override the mini-source-sdk path entirely (used by sdk2013-mp-x64 which
+# points directly at a full SDK source tree rather than the stripped mini-sdk).
+set(VOX_SDK_ROOT "" CACHE PATH "Absolute path to SDK src/ root (overrides mini-source-sdk lookup)")
 
 option(VOX_DEDICATED "Build for a Linux dedicated server" OFF)
 
@@ -12,11 +16,12 @@ if(NOT VOX_SDK)
         "e.g. `cmake --preset gmod-x64`.")
 endif()
 
-if(NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mini-source-sdk/${VOX_SDK}/src")
+if(NOT VOX_SDK_ROOT AND NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mini-source-sdk/${VOX_SDK}/src")
     message(FATAL_ERROR
         "SDK variant '${VOX_SDK}' not found. Expected "
         "sdk/mini-source-sdk/${VOX_SDK}/src. Did you run "
-        "`git submodule update --init --recursive`?")
+        "`git submodule update --init --recursive`? "
+        "Or set VOX_SDK_ROOT to point at your SDK src/ directory.")
 endif()
 
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/box3d/src/core.h")

@@ -44,6 +44,15 @@
             "cacheVariables": { "VOX_SDK": "sdk2013-mp" }
         },
         {
+            "name": "sdk2013-mp-x64",
+            "displayName": "Source SDK 2013 MP (x64, VS 2022)",
+            "inherits": "_vs2022-x64",
+            "cacheVariables": {
+                "VOX_SDK": "sdk2013-mp-x64",
+                "VOX_SDK_ROOT": "${sourceDir}/../src"
+            }
+        },
+        {
             "name": "sdk2013-sp",
             "displayName": "Source SDK 2013 SP (x86, VS 2022)",
             "inherits": "_vs2022-x86",
@@ -131,8 +140,10 @@
         { "name": "gmod-x64-Release",   "configurePreset": "gmod-x64",   "configuration": "Release" },
         { "name": "gmod-x86-Debug",     "configurePreset": "gmod-x86",   "configuration": "Debug" },
         { "name": "gmod-x86-Release",   "configurePreset": "gmod-x86",   "configuration": "Release" },
-        { "name": "sdk2013-mp-Debug",   "configurePreset": "sdk2013-mp", "configuration": "Debug" },
-        { "name": "sdk2013-mp-Release", "configurePreset": "sdk2013-mp", "configuration": "Release" },
+        { "name": "sdk2013-mp-Debug",       "configurePreset": "sdk2013-mp",     "configuration": "Debug" },
+        { "name": "sdk2013-mp-Release",     "configurePreset": "sdk2013-mp",     "configuration": "Release" },
+        { "name": "sdk2013-mp-x64-Debug",   "configurePreset": "sdk2013-mp-x64", "configuration": "Debug" },
+        { "name": "sdk2013-mp-x64-Release", "configurePreset": "sdk2013-mp-x64", "configuration": "Release" },
         { "name": "sdk2013-sp-Debug",   "configurePreset": "sdk2013-sp", "configuration": "Debug" },
         { "name": "sdk2013-sp-Release", "configurePreset": "sdk2013-sp", "configuration": "Release" },
         { "name": "asw-Debug",          "configurePreset": "asw",        "configuration": "Debug" },

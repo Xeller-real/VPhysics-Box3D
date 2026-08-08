@@ -1,4 +1,9 @@
-set(_sdk_public "${CMAKE_SOURCE_DIR}/sdk/mini-source-sdk/${VOX_SDK}/src/public")
+if(VOX_SDK_ROOT)
+    set(_sdk_public "${VOX_SDK_ROOT}/public")
+else()
+    set(_sdk_public "${CMAKE_SOURCE_DIR}/sdk/mini-source-sdk/${VOX_SDK}/src/public")
+endif()
+
 
 set(_sources
     vbox_collide.cpp
