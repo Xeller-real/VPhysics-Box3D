@@ -8,6 +8,9 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+static ConVar vbox_player_debug(
+    "vbox_player_debug", "0", FCVAR_NONE, "Spew player physics controller state (target/error/velocity/contacts).");
+
 //-------------------------------------------------------------------------------------------------
 // Player controller. The shadow is a real dynamic object;
 // the controller servos its velocity to the game's position and limits how hard it may drive
@@ -115,7 +118,13 @@ void Box3DPhysicsPlayerController::SetObjectInternal(Box3DPhysicsObject* pObject
     {
         const b3BodyId oldId = m_pObject->GetBodyID();
         if (b3Body_IsValid(oldId))
-            b3Body_SetAngularDamping(oldId, m_flSavedAngularDamping);
+        {
+            // Motion locks would recompute mass from shape densities here, so restore the saved
+            // mass data (mass + inertia) directly instead.
+            b3Body_EnableSleep(oldId, m_bSavedSleepEnabled);
+            if (m_savedMassData.mass > 0.0f)
+                b3Body_SetMassData(oldId, m_savedMassData);
+        }
         m_pObject->SetCallbackFlags(m_pObject->GetCallbackFlags() & ~CALLBACK_IS_PLAYER_CONTROLLER);
     }
 
@@ -126,12 +135,24 @@ void Box3DPhysicsPlayerController::SetObjectInternal(Box3DPhysicsObject* pObject
     {
         const b3BodyId bodyId = m_pObject->GetBodyID();
 
-        // IVP replaces the controlled core's rot_speed_damp_factor with (100,100,100); heavy
-        // angular damping is the box3d equivalent.
+        // The game's player hull is axis-aligned and IVP's controlled core never rotated. Give the
+        // shadow effectively unbounded rotational inertia - 1e15 inverts to a clean ~zero in float,
+        // the same trick shadow controllers use - so contact impulses against props can't tip it
+        // onto its corners (a tipped corner digs in and either wedges or gets ejected). Angular
+        // damping alone lets contacts spin the body up within a step before it damps back down.
         // Which hull collides is the game's business (EnableCollisions via SetVCollisionState).
         m_pObject->EnableDrag(false);
-        m_flSavedAngularDamping = b3Body_GetAngularDamping(bodyId);
-        b3Body_SetAngularDamping(bodyId, 100.0f);
+        m_savedMassData = b3Body_GetMassData(bodyId);
+
+        b3MassData massData = m_savedMassData;
+        massData.inertia = b3Matrix3{};
+        massData.inertia.cx.x = massData.inertia.cy.y = massData.inertia.cz.z = 1e15f;
+        b3Body_SetMassData(bodyId, massData);
+
+        // A sleeping shadow stops tracking its target and serves stale contact data, which reads as
+        // "stuck" to the game; controlled cores never slept in IVP.
+        m_bSavedSleepEnabled = b3Body_IsSleepEnabled(bodyId);
+        b3Body_EnableSleep(bodyId, false);
 
         m_pObject->SetCallbackFlags(m_pObject->GetCallbackFlags() | CALLBACK_IS_PLAYER_CONTROLLER);
     }
@@ -153,32 +174,52 @@ void Box3DPhysicsPlayerController::Update(
 {
     m_updatedSinceLast = true;
 
-    // If the object hasn't moved, abort.
-    if ((velocity - m_currentSpeed).LengthSqr() < 1e-6f && (position - m_targetPosition).LengthSqr() < 1e-6f)
-        return;
+    const bool bIdle = velocity.LengthSqr() <= 0.1f;
 
-    m_targetPosition = position;
-    m_currentSpeed = velocity;
-    m_secondsToArrival = secondsToArrival < 0.0f ? 0.0f : secondsToArrival;
-
-    if (m_pObject)
-        b3Body_SetAwake(m_pObject->GetBodyID(), true);
-
+    // Keep the servo alive through everything. The jump tick reports onground=false with zero wish
+    // velocity - disabling there strands the shadow on the takeoff surface, and the game's
+    // divergence check (with still-warm contact data) snaps the player straight back down,
+    // cancelling the jump. IVP's controlled core never stopped following.
     m_enable = true;
-    if (velocity.LengthSqr() <= 0.1f)
-    {
-        // No input velocity, just go where physics takes you.
-        m_enable = false;
-        ground = nullptr;
-    }
-    else
-    {
+    if (!bIdle)
         MaxSpeed(velocity);
-    }
+
+    // If neither the command nor the target changed since last update, the stored
+    // target/speed/arrival state is still valid - don't disturb it.
+    const bool bUnchanged = (velocity - m_currentSpeed).LengthSqr() < 1e-6f && (position - m_targetPosition).LengthSqr() < 1e-6f;
 
     SetGround(static_cast<Box3DPhysicsObject*>(ground));
+
+    if (!bUnchanged)
+    {
+        m_targetPosition = position;
+        m_currentSpeed = velocity;
+        m_secondsToArrival = secondsToArrival < 0.0f ? 0.0f : secondsToArrival;
+
+        if (m_pObject)
+            b3Body_SetAwake(m_pObject->GetBodyID(), true);
+    }
+
+    // Anchor the ride point to this tick's target (never a stale one), so the servo tracks the
+    // player exactly rather than lagging a frame behind - the game snaps the player back to the
+    // shadow whenever it drifts too far.
     if (m_pGround)
         m_pGround->WorldToLocal(&m_groundPosition, m_targetPosition);
+
+    if (vbox_player_debug.GetBool())
+    {
+        Vector vBodyPos(0, 0, 0), vBodyVel(0, 0, 0);
+        if (m_pObject)
+        {
+            m_pObject->GetPosition(&vBodyPos, nullptr);
+            m_pObject->GetVelocity(&vBodyVel, nullptr);
+        }
+        Msg("VBoxP.Upd: en=%d idle=%d gnd=%d gndMass=%.0f onGnd=%d pos=(%.1f %.1f %.1f) wish=(%.1f %.1f %.1f) body=(%.1f %.1f %.1f) bvel=(%.1f %.1f %.1f)\n",
+            m_enable ? 1 : 0, bIdle ? 1 : 0, m_pGround ? 1 : 0,
+            ground ? ground->GetMass() : -1.0f, onground ? 1 : 0,
+            position.x, position.y, position.z, velocity.x, velocity.y, velocity.z,
+            vBodyPos.x, vBodyPos.y, vBodyPos.z, vBodyVel.x, vBodyVel.y, vBodyVel.z);
+    }
 }
 
 void Box3DPhysicsPlayerController::SetEventHandler(IPhysicsPlayerControllerEvent* handler)
@@ -275,7 +316,11 @@ void Box3DPhysicsPlayerController::GetShadowVelocity(Vector* velocity)
     if (!velocity || !m_pObject)
         return;
 
-    m_pObject->GetVelocity(velocity, nullptr);
+    // Report the commanded follow velocity, not the solver's post-step residue. The game diffs
+    // this against the player's velocity to decide whether to adopt the physics position, and the
+    // residue lags one simulation step behind every velocity change - a jump trips it and the game
+    // cancels the player's own motion (no jump while running).
+    *velocity = m_lastCommandedVelocity;
 
     if (m_pGround)
     {
@@ -353,6 +398,11 @@ void Box3DPhysicsPlayerController::OnPreSimulate(float flDeltaTime)
     if (!b3Body_IsAwake(bodyId))
         return;
 
+    // With ~zero inverse inertia contacts barely induce spin, but bleed off anything residual so
+    // the shadow never carries rotation into the next step.
+    const b3Vec3 zeroAngular = { 0.0f, 0.0f, 0.0f };
+    b3Body_SetAngularVelocity(bodyId, zeroAngular);
+
     Vector vPosition, vSpeed;
     m_pObject->GetPosition(&vPosition, nullptr);
     m_pObject->GetVelocity(&vSpeed, nullptr);
@@ -376,6 +426,7 @@ void Box3DPhysicsPlayerController::OnPreSimulate(float flDeltaTime)
             // IVP modifies core speed in place, so the ground base-velocity subtraction
             // persists across the teleport.
             b3Body_SetLinearVelocity(bodyId, SourceToBox::Distance(vSpeed));
+            m_lastCommandedVelocity = vSpeed;
             return;
         }
     }
@@ -393,7 +444,22 @@ void Box3DPhysicsPlayerController::OnPreSimulate(float flDeltaTime)
     }
     else
     {
-        ComputeController(vSpeed, vDeltaPos, m_maxSpeed, flFraction / flDeltaTime, m_dampFactor, &m_lastImpulse);
+        // The wish-velocity budget starves to zero at a steady walk (outWishVel only carries the
+        // per-tick acceleration), which leaves the shadow unable to close position error against
+        // contact friction - it falls behind while walking across props and the game snaps the
+        // player back to it. Guarantee enough authority to reach the target this frame, capped
+        // well below teleport range.
+        Vector vClampSpeed = m_maxSpeed;
+        constexpr float kMaxTrackingSpeed = 400.0f;
+        const Vector vNeeded = vDeltaPos * (flFraction / flDeltaTime);
+        for (int i = 0; i < 3; i++)
+        {
+            const float flNeed = fabsf(vNeeded[i]);
+            if (flNeed > vClampSpeed[i])
+                vClampSpeed[i] = Min(flNeed, kMaxTrackingSpeed);
+        }
+
+        ComputeController(vSpeed, vDeltaPos, vClampSpeed, flFraction / flDeltaTime, m_dampFactor, &m_lastImpulse);
     }
     vSpeed += vBaseVelocity;
     m_updatedSinceLast = false;
@@ -424,23 +490,28 @@ void Box3DPhysicsPlayerController::OnPreSimulate(float flDeltaTime)
             if (!bSelfIsA)
                 vecNormal = -vecNormal;
 
+            // Anything steeper than the walkable-slope limit carries the player: it is ground, so
+            // never drive-block against it. Multi-hull props sag under load and report several
+            // slightly tilted "ground" normals; with an unpushable (heavy) surface the zero push
+            // allowance turns their clamps into a full motion lock - the player reads that as being
+            // glued to the prop. Slope handling belongs to the game's movement code.
             if (vecNormal.z < kGroundNormalZ)
-                bGround = true;
-
-            if (vecNormal.z > -0.99f)
             {
-                if (!pOther || !pOther->IsMoveable() || pOther->GetMass() > m_pushableMassLimit)
-                    flLimitVel = 0.0f;
-
-                float flImpulse = 0.0f;
-                for (int p = 0; p < manifold.pointCount; p++)
-                    flImpulse = Max(flImpulse, manifold.points[p].totalNormalImpulse);
-
-                const float flPushSpeed = DotProduct(vSpeed, vecNormal);
-                const float flContactVel = BoxToSource::Distance(flImpulse * flInvMass);
-                if (flPushSpeed + flContactVel > flLimitVel)
-                    normalList.AddNormal(vecNormal);
+                bGround = true;
+                continue;
             }
+
+            if (!pOther || !pOther->IsMoveable() || pOther->GetMass() > m_pushableMassLimit)
+                flLimitVel = 0.0f;
+
+            float flImpulse = 0.0f;
+            for (int p = 0; p < manifold.pointCount; p++)
+                flImpulse = Max(flImpulse, manifold.points[p].totalNormalImpulse);
+
+            const float flPushSpeed = DotProduct(vSpeed, vecNormal);
+            const float flContactVel = BoxToSource::Distance(flImpulse * flInvMass);
+            if (flPushSpeed + flContactVel > flLimitVel)
+                normalList.AddNormal(vecNormal);
         }
     }
 
@@ -461,7 +532,37 @@ void Box3DPhysicsPlayerController::OnPreSimulate(float flDeltaTime)
         }
     }
 
+    m_lastCommandedVelocity = vSpeed;
     b3Body_SetLinearVelocity(bodyId, SourceToBox::Distance(vSpeed));
 
     m_secondsToArrival = Max(m_secondsToArrival - flDeltaTime, 0.0f);
+
+    if (vbox_player_debug.GetBool())
+    {
+        Vector vBodyPos(0, 0, 0);
+        m_pObject->GetPosition(&vBodyPos, nullptr);
+        const Vector vDelta = m_targetPosition - vBodyPos;
+        Msg("VBoxP.Sim: dpos=(%.1f %.1f %.1f) cmd=(%.1f %.1f %.1f) gnd=%d limit=%.1f contacts=%d",
+            vDelta.x, vDelta.y, vDelta.z, vSpeed.x, vSpeed.y, vSpeed.z,
+            bGround ? 1 : 0, flLimitVel, nCount);
+        for (int i = 0; i < Min(nCount, 4); i++)
+        {
+            bool bSelfIsA;
+            Box3DPhysicsObject* pOther = ContactOther(contacts[i], m_pObject, &bSelfIsA);
+            Msg(" | c%d %s", i, pOther ? (pOther->IsMoveable() ? "mov" : "fix") : "null");
+            if (pOther)
+                Msg("m%.0f", pOther->GetMass());
+            for (int j = 0; j < contacts[i].manifoldCount && j < 2; j++)
+            {
+                const b3Manifold& m = contacts[i].manifolds[j];
+                if (m.pointCount <= 0)
+                    continue;
+                Vector n = BoxToSource::Unitless(m.normal);
+                if (!bSelfIsA)
+                    n = -n;
+                Msg(" n=(%.2f %.2f %.2f)p%d", n.x, n.y, n.z, m.pointCount);
+            }
+        }
+        Msg("\n");
+    }
 }
