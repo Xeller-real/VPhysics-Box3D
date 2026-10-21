@@ -163,6 +163,24 @@ static float MixFriction( float flFrictionA, uint64_t, float flFrictionB, uint64
 	return std::clamp( flFrictionA * flFrictionB, 0.0f, 1.0f );
 }
 
+// The friction a surface carries right now.  sv_friction rescales the surface data in
+// place, so the value baked into a shape when it was created goes stale; the material
+// id the shape carries is the way back to the live value.
+static float GetLiveFriction( uint64_t materialId, float flFallback )
+{
+	const int nMaterial = static_cast<int>( materialId );
+	if ( nMaterial != CPhysicsSurfaceProps::MATERIAL_INDEX_SHADOW && ( nMaterial < 0 || nMaterial >= g_PhysicsSurfaceProps.SurfacePropCount() ) )
+		return flFallback;
+
+	const surfacedata_t *pSurface = g_PhysicsSurfaceProps.GetSurfaceData( nMaterial );
+	return pSurface ? pSurface->physics.friction : flFallback;
+}
+
+static float CombineFriction( float flFrictionA, uint64_t materialIdA, float flFrictionB, uint64_t materialIdB )
+{
+	return std::clamp( GetLiveFriction( materialIdA, flFrictionA ) * GetLiveFriction( materialIdB, flFrictionB ), 0.0f, 1.0f );
+}
+
 static float MixRestitution( float flRestitutionA, uint64_t, float flRestitutionB, uint64_t )
 {
 	return std::sqrt( std::clamp( flRestitutionA * flRestitutionB, 0.0f, 1.0f ) );
@@ -209,7 +227,7 @@ CPhysicsEnvironment::CPhysicsEnvironment()
 	worldDef.userTaskContext = &m_TaskPool;
 	worldDef.isotropicInertiaTolerance = std::sqrt( 2.0f * ISOTROPIC_INVERSE_INERTIA_FRACTION / ( 3.0f - ISOTROPIC_INVERSE_INERTIA_FRACTION ) );
 	worldDef.hitEventThreshold = FLT_MAX;
-	worldDef.frictionCallback = MixFriction;
+	worldDef.frictionCallback = CombineFriction;
 	worldDef.restitutionCallback = MixRestitution;
 	m_World = b3CreateWorld( &worldDef );
 	b3World_SetCustomFilterCallback( m_World, FilterShapes, this );

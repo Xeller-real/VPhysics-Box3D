@@ -34,7 +34,6 @@ add_library( vphysics SHARED
 	compact_builder/surface_builder_ledge_soup.cpp
 	compact_builder/surface_builder_pointsoup.cpp
 	compact_builder/template_polygon.cpp
-	"${SOURCE_SDK_SRC}/public/tier0/memoverride.cpp"
 )
 
 add_library( tier1 STATIC
@@ -83,21 +82,33 @@ string( APPEND VPHYSICS_PLATFORM "$<IF:$<EQUAL:${CMAKE_SIZEOF_VOID_P},8>,-x64,-x
 
 set_source_files_properties( vphysics/physics.cpp PROPERTIES COMPILE_DEFINITIONS "VPHYSICS_VERSION=\"${VPHYSICS_VERSION}\";VPHYSICS_BOX3D_VERSION=\"${VPHYSICS_BOX3D_VERSION}\";VPHYSICS_PLATFORM=\"${VPHYSICS_PLATFORM}\"" )
 
-add_library( tier0 SHARED tier0/tier0.cpp )
-target_link_libraries( tier0 PRIVATE source_sdk )
-target_compile_definitions( tier0 PRIVATE TIER0_DLL_EXPORT )
-set_target_properties( tier0 PROPERTIES
-	OUTPUT_NAME "$<IF:$<BOOL:${VPHYSICS_DEDICATED}>,tier0_srv,tier0>"
-	ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
-	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
-	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
-)
+# Valve's tier0 module sits next to the engine and already exports everything the
+# physics module needs (Msg, Warning, g_pMemAlloc).  Import it instead of shipping a
+# stub, so the module shares the engine's console and allocator instead of swallowing
+# every message it produces.
+set( SOURCE_SDK_TIER0_LIB "" )
+if( WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 )
+	set( SOURCE_SDK_TIER0_LIB "${SOURCE_SDK_SRC}/lib/public/x64/tier0.lib" )
+endif()
+
+if( SOURCE_SDK_TIER0_LIB AND EXISTS "${SOURCE_SDK_TIER0_LIB}" )
+	add_library( tier0 STATIC IMPORTED )
+	set_target_properties( tier0 PROPERTIES IMPORTED_LOCATION "${SOURCE_SDK_TIER0_LIB}" )
+else()
+	add_library( tier0 SHARED tier0/tier0.cpp )
+	target_link_libraries( tier0 PRIVATE source_sdk )
+	target_compile_definitions( tier0 PRIVATE TIER0_DLL_EXPORT )
+	set_target_properties( tier0 PROPERTIES
+		OUTPUT_NAME "$<IF:$<BOOL:${VPHYSICS_DEDICATED}>,tier0_srv,tier0>"
+		ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
+		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tier0"
+	)
+endif()
 
 target_include_directories( vphysics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} )
 find_package( Threads REQUIRED )
 target_link_libraries( vphysics PRIVATE source_sdk tier0 tier1 box3d::box3d qhull Threads::Threads )
-
-set_source_files_properties( "${SOURCE_SDK_SRC}/public/tier0/memoverride.cpp" PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>" )
 
 set_target_properties( vphysics PROPERTIES
 	PREFIX ""
@@ -117,6 +128,18 @@ else()
 		COMMAND "${CMAKE_OBJCOPY}" --only-keep-debug "$<TARGET_FILE_NAME:vphysics>" "$<TARGET_FILE_NAME:vphysics>.debug"
 		COMMAND "${CMAKE_OBJCOPY}" --discard-all "--add-gnu-debuglink=$<TARGET_FILE_NAME:vphysics>.debug" "$<TARGET_FILE_NAME:vphysics>"
 		WORKING_DIRECTORY "$<TARGET_FILE_DIR:vphysics>"
+		VERBATIM
+	)
+endif()
+
+if( VOX_DEPLOY_SCRIPT )
+	set( VOX_DEPLOY_ARGS -SourceDll "$<TARGET_FILE:vphysics>" )
+	if( VOX_DEPLOY_DIR )
+		list( APPEND VOX_DEPLOY_ARGS -TargetDir "${VOX_DEPLOY_DIR}" )
+	endif()
+	add_custom_command( TARGET vphysics POST_BUILD
+		COMMAND "powershell" -NoProfile -ExecutionPolicy Bypass -File "${VOX_DEPLOY_SCRIPT}" ${VOX_DEPLOY_ARGS}
+		COMMENT "Deploying the physics module"
 		VERBATIM
 	)
 endif()

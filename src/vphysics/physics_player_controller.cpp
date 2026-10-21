@@ -7,14 +7,17 @@
 #include <cmath>
 
 static constexpr float PLAYER_ROT_DAMPING = 100.0f;
+static constexpr float LOCKED_INERTIA = 1e15f;
 static constexpr float MAX_POSITION_ERROR = 24.0f * SOURCE_TO_IVP;
 static constexpr double MIN_TARGET_CHANGE = 1e-6;
 static constexpr float MIN_ACTIVE_SPEED_SQUARED = 0.1f;
 static constexpr float MIN_SPEED_SQUARED = 1e-6f;
 static constexpr float MIN_DIRECTION_LENGTH_SQUARED = 1e-10f;
-static constexpr float FLOOR_NORMAL_Z = -0.99f;
 static constexpr float DUPLICATE_PLANE_DOT = 0.99f;
 static constexpr int MAX_CLIP_PLANES = 8;
+// The wish velocity only carries the per-tick acceleration, so it starves to zero at a
+// steady walk.  The servo needs that much authority to close its position error.
+static constexpr float MAX_TRACKING_SPEED = 400.0f * SOURCE_TO_IVP;
 
 CPhysicsPlayerController::CPhysicsPlayerController( CPhysicsObject *pObject )
 {
@@ -31,7 +34,13 @@ void CPhysicsPlayerController::AttachObject( CPhysicsObject *pObject )
 	m_pObject = pObject;
 	pObject->EnableDrag( false );
 	m_flSavedRotDamping = pObject->GetRotDamping();
+	m_SavedInertia = pObject->GetInertia();
 	pObject->SetRotDamping( PLAYER_ROT_DAMPING );
+	// IVP's controlled core never rotated: the hull is axis aligned and a contact against a
+	// prop must not be able to tip it onto a corner, where it either wedges or gets ejected.
+	// Angular damping alone still lets a contact spin the body up within the step it happens
+	// in.  Which hull collides is the game's business (SetVCollisionState).
+	pObject->SetInertia( Vector( LOCKED_INERTIA, LOCKED_INERTIA, LOCKED_INERTIA ) );
 	AttachToObject();
 }
 
@@ -41,6 +50,7 @@ void CPhysicsPlayerController::DetachObject()
 		return;
 
 	m_pObject->SetRotDamping( m_flSavedRotDamping );
+	m_pObject->SetInertia( m_SavedInertia );
 	DetachFromObject();
 	m_pObject = nullptr;
 }
@@ -64,25 +74,26 @@ void CPhysicsPlayerController::Update( const Vector &position, const Vector &vel
 	const b3Vec3 targetVelocity = SourceToIVP( velocity );
 	m_bUpdated = true;
 
-	if ( b3LengthSquared( b3Sub( targetVelocity, m_TargetVelocity ) ) < MIN_TARGET_CHANGE && LengthSquared( target - m_TargetPosition ) < MIN_TARGET_CHANGE )
-		return;
+	const bool bUnchanged = b3LengthSquared( b3Sub( targetVelocity, m_TargetVelocity ) ) < MIN_TARGET_CHANGE && LengthSquared( target - m_TargetPosition ) < MIN_TARGET_CHANGE;
 
-	m_TargetPosition = target;
-	m_TargetVelocity = targetVelocity;
-	m_flSecondsToArrival = std::max( secondsToArrival, 0.0f );
-	m_pObject->Wake();
+	if ( !bUnchanged )
+	{
+		m_TargetPosition = target;
+		m_TargetVelocity = targetVelocity;
+		m_flSecondsToArrival = std::max( secondsToArrival, 0.0f );
+		m_pObject->Wake();
+	}
+
+	// The servo stays on.  The jump tick reports onground=false with zero wish velocity, and
+	// switching the servo off there strands the shadow on the takeoff surface: the game's
+	// divergence check then snaps the player straight back down and cancels the jump.
 	m_bActive = true;
-
 	if ( velocity.LengthSqr() > MIN_ACTIVE_SPEED_SQUARED )
-	{
 		MaxSpeed( velocity );
-	}
-	else
-	{
-		m_bActive = false;
-		ground = nullptr;
-	}
 
+	// The ride anchor follows the player's current position every tick.  Anchoring from a
+	// stale target leaves the shadow trailing a frame behind, which rideable props turn into
+	// constant snap-backs - the game puts the player back on the shadow whenever it drifts.
 	m_pGround = static_cast<CPhysicsObject *>( ground );
 	if ( m_pGround )
 		m_GroundPosition = m_pGround->IVPToCore( ToFloat( m_TargetPosition - m_pGround->GetCorePosition() ) );
@@ -147,7 +158,11 @@ void CPhysicsPlayerController::StepUp( float height )
 
 void CPhysicsPlayerController::GetShadowVelocity( Vector *velocity )
 {
-	b3Vec3 v = b3Add( m_pObject->GetCoreVelocity(), m_pObject->GetPendingVelocity() );
+	// The commanded follow velocity, not the solver's post-step residue.  The game diffs this
+	// against the player's velocity to decide whether to adopt the physics position, and the
+	// residue lags a step behind every velocity change - a jump trips it and the game cancels
+	// the player's own motion, which reads as "no jump while running".
+	b3Vec3 v = m_LastCommandedVelocity;
 	if ( m_pGround )
 		v = b3Sub( v, m_pGround->GetCoreSurfaceVelocity( m_GroundPosition ) );
 	*velocity = ToSource( IVPToSource( v ) );
@@ -199,10 +214,25 @@ void CPhysicsPlayerController::Simulate( CPhysicsObject *pObject, float flTimest
 		flFraction = std::min( flTimestep / m_flSecondsToArrival, 1.0f );
 
 	const float flLastImpulse = b3Length( m_LastImpulse );
-	const b3Vec3 limit = m_bUpdated ? m_MaxSpeed : b3Vec3{ flLastImpulse, flLastImpulse, flLastImpulse };
+	b3Vec3 limit = m_bUpdated ? m_MaxSpeed : b3Vec3{ flLastImpulse, flLastImpulse, flLastImpulse };
 	const float flScale = flFraction / flTimestep;
 	if ( b3LengthSquared( speed ) < MIN_SPEED_SQUARED )
 		speed = b3Vec3_zero;
+
+	// The wish velocity starves to zero at a steady walk - it only carries the per-tick
+	// acceleration - which leaves the servo unable to close its position error against contact
+	// friction: the shadow falls behind while the player walks across props and the game snaps
+	// the player back to it.  The control term below is the velocity needed to close the error,
+	// so the limit has to cover it, capped well below the teleport range.
+	const float flNeededX = std::fabs( delta.x ) * flScale;
+	const float flNeededY = std::fabs( delta.y ) * flScale;
+	const float flNeededZ = std::fabs( delta.z ) * flScale;
+	if ( flNeededX > limit.x )
+		limit.x = std::min( flNeededX, MAX_TRACKING_SPEED );
+	if ( flNeededY > limit.y )
+		limit.y = std::min( flNeededY, MAX_TRACKING_SPEED );
+	if ( flNeededZ > limit.z )
+		limit.z = std::min( flNeededZ, MAX_TRACKING_SPEED );
 
 	const auto control = [flScale]( float flSpeed, float flDelta, float flLimit ) {
 		const float flAcceleration = flSpeed * -1.0f + flScale * flDelta;
@@ -229,6 +259,9 @@ void CPhysicsPlayerController::Simulate( CPhysicsObject *pObject, float flTimest
 		m_LastImpulse.y = flGravityStep;
 	}
 
+	// The velocity the servo actually commanded, after the contact clipping.
+	m_LastCommandedVelocity = pObject->GetCoreVelocity();
+
 	m_flSecondsToArrival -= flTimestep;
 	if ( m_flSecondsToArrival < 0.0f )
 		m_flSecondsToArrival = 0.0f;
@@ -248,9 +281,14 @@ void CPhysicsPlayerController::ClipToContacts( CPhysicsObject *pObject, bool &bS
 	{
 		const Vector &normal = contact.m_Normal;
 		if ( normal.z < STANDING_NORMAL_Z )
+		{
+			// Ground.  A multi-hull prop sags under load and reports several slightly tilted
+			// ground normals, and against an unpushable surface the zero push allowance turns
+			// their clamps into a full motion lock - the game reads that as being glued to the
+			// prop.  Slope handling belongs to the movement code.
 			bStanding = true;
-		if ( !( normal.z > FLOOR_NORMAL_Z ) )
 			continue;
+		}
 
 		if ( !contact.m_pOther->IsMoveable() || contact.m_pOther->GetMass() > m_flPushMassLimit )
 			flPushSpeed = 0.0f;

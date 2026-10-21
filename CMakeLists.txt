@@ -13,6 +13,12 @@ set( CMAKE_EXPORT_COMPILE_COMMANDS ON )
 
 set( SOURCE_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/source-sdk-2013" CACHE PATH "Source SDK 2013 checkout" )
 
+# The engine loads its physics module from the bin folder next to the launcher, so a
+# deployment has to land there.  VOX_DEPLOY_SCRIPT is run after the link and is
+# expected to move the module into VOX_DEPLOY_DIR.
+set( VOX_DEPLOY_DIR "" CACHE PATH "Folder the built physics module is deployed into" )
+set( VOX_DEPLOY_SCRIPT "" CACHE FILEPATH "Script run after the link to deploy the module" )
+
 option( VPHYSICS_DEDICATED "Build the Linux dedicated server module" OFF )
 
 if( VPHYSICS_DEDICATED AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" )

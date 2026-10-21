@@ -65,6 +65,7 @@ private:
 	CPhysicsObject *m_pGround = nullptr;
 	IPhysicsPlayerControllerEvent *m_pHandler = nullptr;
 	float m_flSavedRotDamping = 0.0f;
+	Vector m_SavedInertia = Vector( 0.0f, 0.0f, 0.0f );
 	float m_flSecondsToArrival = 0.0f;
 	float m_flPushMassLimit = 50000.0f;
 	float m_flPushSpeedLimit = 10000.0f;
@@ -73,6 +74,7 @@ private:
 	b3Vec3 m_MaxSpeed = b3Vec3_zero;
 	b3Vec3 m_TargetVelocity = b3Vec3_zero;
 	b3Vec3 m_LastImpulse = b3Vec3_zero;
+	b3Vec3 m_LastCommandedVelocity = b3Vec3_zero;
 	bool m_bActive = false;
 	bool m_bUpdated = false;
 };
