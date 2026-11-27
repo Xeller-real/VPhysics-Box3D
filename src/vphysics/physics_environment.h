@@ -607,7 +607,8 @@ private:
 
 	DoubleVec3_t m_IVPGravity;
 	CTaskPool m_TaskPool;
-	float m_flAirDensity = 2.0f;
+	// Stock IVP uses 2; this scales drag down.
+	float m_flAirDensity = 0.5f;
 
 	double m_flCurrentTime = 0.0;
 	double m_flLastStepTime = 0.0;
