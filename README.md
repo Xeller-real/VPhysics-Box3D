@@ -77,6 +77,9 @@ The library ends up in `build/<preset>/src/Release/`. Swap `-release` for `-debu
 
 ## Installing
 
+> [!CAUTION]
+> **For Garry's Mod users: `x86-64` is not supported.** Do not create issues for this branch. I will not be responsible for your inability to read!
+
 Replace the game's own `vphysics` library with the one you built:
 
 | Game | Windows | Linux |

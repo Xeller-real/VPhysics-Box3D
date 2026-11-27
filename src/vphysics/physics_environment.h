@@ -26,6 +26,9 @@ class CPhysicsObject;
 class CBuoyancyController;
 class CPhysicsFluidController;
 class CPhysicsPlayerController;
+struct ImpactBody_t;
+struct ImpactContact_t;
+struct ImpactPoint_t;
 
 class CCollisionData final : public IPhysicsCollisionData
 {
@@ -63,6 +66,7 @@ struct FrictionContact_t
 	int m_Materials[2];
 	Vector m_Point;
 	Vector m_Normal;
+	b3Vec3 m_Anchors[2];
 	b3Vec3 m_Span;
 	float m_flFriction;
 	float m_flSeparation;
@@ -256,6 +260,7 @@ public:
 
 	bool IsCollisionAllowed( CPhysicsObject *pObject0, CPhysicsObject *pObject1 );
 	bool IsContactEnabled( const CPhysicsObject *pObject0, const CPhysicsObject *pObject1 ) const;
+	bool IsContactActive( b3ShapeId shapeA, b3ShapeId shapeB, b3Pos point, b3Vec3 normal ) const;
 	void QueuePenetrationCheck( CPhysicsObject *pObject );
 	bool IsShapePairHeld( b3ShapeId shape0, b3ShapeId shape1 ) const;
 	void ResolveFilterDecisions( CPhysicsObject *pObject, bool bForce );
@@ -326,6 +331,14 @@ private:
 		Vector m_Point;
 		Vector m_Normal;
 		float m_flApproachSpeed;
+		float m_flFriction;
+		float m_flSeparation;
+		b3Vec3 m_Anchors[2];
+		uint64_t m_nSequence;
+		uint64_t m_nContactKey;
+		uint32_t m_nFeatureId;
+		int m_nTriangle;
+		bool m_bFollowing;
 		FrictionContact_t *m_pEnding;
 	};
 
@@ -390,12 +403,16 @@ private:
 	void ProcessSensorEvents();
 	void ProcessPenetration();
 	void ResolveStaticPenetration( const Contact_t &contact );
-	void HoldStaticPenetration( const Contact_t &contact );
+	void ResolveObjectPenetration( CPhysicsObject *pObject0, CPhysicsObject *pObject1 );
+	void ResolveHeldObjects( CPhysicsObject *pObject0, CPhysicsObject *pObject1 );
+	void HoldPenetration( const Contact_t &contact );
 	void ResolveLedgePenetration( const CPhysConvex &convex, const CPhysicsObject *pStatic, CPhysicsObject *pObject );
 	void DetectPendingPenetrationHolds();
-	void TryHoldPenetration( b3ShapeId shape, b3ShapeId staticShape );
-	bool FindHeldLedges( b3ShapeId shape, b3ShapeId staticShape, std::vector<const CPhysConvex *> &ledges );
-	bool HasShapeFriction( const CPhysicsObject *pObject, b3ShapeId shape, b3ShapeId staticShape ) const;
+	void CaptureBulletSweeps();
+	void ResolveBulletPairs();
+	void TryHoldPenetration( b3ShapeId shape, b3ShapeId partnerShape );
+	bool FindHeldLedges( b3ShapeId shape, b3ShapeId partnerShape, std::vector<const CPhysConvex *> &ledges );
+	bool HasShapeFriction( const CPhysicsObject *pObject, b3ShapeId shape, b3ShapeId partnerShape ) const;
 	void UpdatePenetrationHolds();
 	void QueuePenetrationReset( CPhysicsObject *pObject );
 	void ApplyPenetrationResets();
@@ -412,7 +429,12 @@ private:
 	bool ShouldDetachContact( const Contact_t &contact ) const;
 	bool UpdateDetachedContact( Contact_t &contact );
 	float GetMeshFrictionGap( const Contact_t &contact, const FrictionContact_t &friction ) const;
+	void FillFrictionPoint( Contact_t &contact, const b3Manifold &manifold, const b3ManifoldPoint &point, b3Vec3 worldPoint, bool bBall, FrictionContact_t &friction );
 	FrictionContact_t *CreateFrictionContact( Contact_t &contact, const b3Manifold &manifold, const b3ManifoldPoint &point, b3Vec3 worldPoint, bool bBall );
+	float GetImpactNormalSpeed( const ContactEvent_t &event ) const;
+	static float GetImpactArrival( const ContactEvent_t &event );
+	void CreateFollowingFriction( const ContactEvent_t &event );
+	void DispatchFollowingImpacts( const ContactEvent_t &primary, const ContactEvent_t *pBegin, const ContactEvent_t *pEnd );
 	int GetPointMaterials( const Contact_t &contact, const b3Manifold &manifold, const b3ManifoldPoint &point, b3Vec3 worldPoint, bool bBall, int materials[2] ) const;
 	void SelectLedgeImpacts();
 	void AccumulateFrictionEnergy( Contact_t &contact, float flCapacity );
@@ -422,7 +444,7 @@ private:
 	void QueueContactEvent( ContactEvent_t::Type_t nType, const Contact_t &contact, const FrictionContact_t &friction, float flApproachSpeed );
 	void DispatchContactEvents();
 	void ReportTouch( CPhysicsObject *pObject0, CPhysicsObject *pObject1, const Vector &point, const Vector &normal, bool bStart );
-	void ReportImpact( const ContactEvent_t &event );
+	void ReportImpact( const ContactEvent_t &event, float flTime );
 	void ReportTrigger( CPhysicsObject *pTrigger, CPhysicsObject *pObject, bool bEnter );
 	void ReportOverlap( TriggerOverlap_t &overlap, bool bEnter );
 	void ReportPendingLeaves( CPhysicsObject *pObject );
@@ -432,6 +454,7 @@ private:
 	int GetContactMaterial( const Contact_t &contact, int nSide, int nTriangle, const Vector &point, const Vector &outwardNormal, bool bFaceFeature ) const;
 	static int GetContactLedge( const Contact_t &contact, int nTriangle );
 	static int GetPointVertexOwner( const Contact_t &contact, const b3Manifold &manifold, const b3ManifoldPoint &point );
+	static void SetImpactAnchors( const Contact_t &contact, const b3Manifold &manifold, const b3ManifoldPoint &point, bool bSupport, ContactEvent_t &event );
 
 	b3WorldId m_World = b3_nullWorldId;
 	IVPhysicsDebugOverlay *m_pDebugOverlay = nullptr;
@@ -460,6 +483,29 @@ private:
 	std::vector<CPhysicsObject *> m_WokenObjects;
 	std::vector<CPhysicsObject *> m_SimulatedObjects;
 	std::vector<CPhysicsObject *> m_SteppedObjects;
+
+	struct BulletSweep_t
+	{
+		CPhysicsObject *m_pObject;
+		b3Pos m_Center;
+		b3Quat m_Rotation;
+		b3Pos m_EndCenter;
+		b3Quat m_EndRotation;
+		b3AABB m_Bounds;
+		size_t m_nFirstShape;
+		size_t m_nShapeCount;
+	};
+
+	struct BulletHit_t
+	{
+		size_t m_nIndex[2];
+		float m_flFraction;
+	};
+
+	std::vector<BulletSweep_t> m_BulletSweeps;
+	std::vector<BulletHit_t> m_BulletHits;
+	std::vector<b3ShapeId> m_BulletShapes;
+
 	std::vector<CPhysicsObject *> m_FrozenObjects;
 	std::vector<CPhysicsObject *> m_UnitObjects;
 	std::vector<CPhysicsObject *> m_IslandObjects;
@@ -520,7 +566,7 @@ private:
 	{
 		CPhysicsObject *m_pObject;
 		b3ShapeId m_Shape;
-		b3ShapeId m_StaticShape;
+		b3ShapeId m_PartnerShape;
 	};
 
 	std::vector<CPhysicsObject *> m_PendingHoldChecks;
@@ -535,6 +581,12 @@ private:
 	std::vector<FrictionDispatch_t> m_FrictionDispatches;
 	std::vector<ContactNormal_t> m_ContactNormals;
 	uint64_t m_nContactSequence = 0;
+	uint64_t m_nStepContactSequence = 0;
+	uint32_t m_nImpactRun = 0;
+	std::vector<ImpactPoint_t> m_ImpactPoints;
+	std::vector<ImpactBody_t> m_ImpactBodies;
+	std::vector<ImpactContact_t> m_ImpactContacts;
+	std::vector<CPhysicsObject *> m_ImpactObjects;
 	uint32_t m_nLastObjectId = 0;
 	uint32_t m_nStepCount = 0;
 	uint32_t m_nReviveSequence = 0;
